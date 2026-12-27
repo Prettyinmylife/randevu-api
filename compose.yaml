@@ -1,0 +1,28 @@
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      ConnectionStrings__Database: Host=database;Username=randevu;Password=${DB_PASSWORD:?.env dosyasında DB_PASSWORD gerekli};GSS Encryption Mode=Disable
+      ApiKey: ${API_KEY:?.env dosyasında API_KEY gerekli}
+      CancelTokenKey: ${CANCEL_TOKEN_KEY:?.env dosyasında CANCEL_TOKEN_KEY gerekli}
+      MigrateOnStart: "true"
+    depends_on:
+      database:
+        condition: service_healthy
+
+  database:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: randevu
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: pg_isready -U randevu
+      interval: 2s
+      retries: 30
+
+volumes:
+  database:
