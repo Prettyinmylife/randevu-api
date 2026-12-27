@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RandevuApi/RandevuApi.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RandevuApi.Tests/RandevuApi.Tests.csproj" />
+  </Folder>
+</Solution>
