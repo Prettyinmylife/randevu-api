@@ -26,10 +26,10 @@ public static class AppointmentEndpoints
 {
     public static void MapAppointments(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/providers/{providerId:guid}/slots", GetSlots);
-        app.MapPost("/appointments", Book);
-        app.MapPut("/appointments/{id:guid}", Move);
-        app.MapDelete("/appointments/{id:guid}", Cancel);
+        app.MapGet("/providers/{providerId:guid}/slots", GetSlots).RequireRateLimiting(RateLimits.Read);
+        app.MapPost("/appointments", Book).RequireRateLimiting(RateLimits.Write);
+        app.MapPut("/appointments/{id:guid}", Move).RequireRateLimiting(RateLimits.Write);
+        app.MapDelete("/appointments/{id:guid}", Cancel).RequireRateLimiting(RateLimits.Write);
     }
 
     private static async Task<Results<Ok<FreeSlots>, ProblemHttpResult>> GetSlots(

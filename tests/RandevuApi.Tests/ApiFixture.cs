@@ -36,6 +36,8 @@ public class ApiFixture : IAsyncLifetime
             host.UseSetting("CancelTokenKey", "test-icin-uzun-bir-iptal-anahtari-0001");
             host.UseSetting("ApiKey", ApiKey);
             host.UseSetting("MigrateOnStart", "true");
+            host.UseSetting("RateLimit:ReadsPerMinute", "100000");
+            host.UseSetting("RateLimit:WritesPerMinute", "100000");
             host.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(new FakeTimeProvider(Now)));
         });
         Customer = _app.CreateClient();
@@ -49,6 +51,9 @@ public class ApiFixture : IAsyncLifetime
         await _database.DisposeAsync();
         GC.SuppressFinalize(this);
     }
+
+    /// <summary>The same API and database, started once more with other settings.</summary>
+    public WebApplicationFactory<Program> WithSettings(Action<IWebHostBuilder> settings) => _app.WithWebHostBuilder(settings);
 
     /// <summary>A provider of its own for each test, open on Mondays from 09:00 to 12:00.</summary>
     public async Task<(Guid Provider, Guid Service)> OpenShopAsync(int minutes = 30)

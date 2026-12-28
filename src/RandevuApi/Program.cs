@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using RandevuApi;
 using RandevuApi.Booking;
 using RandevuApi.Data;
 using RandevuApi.Endpoints;
@@ -18,11 +19,14 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.AddValidation();
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
+builder.Services.AddRateLimits(builder.Configuration);
 
 var app = builder.Build();
 
+app.UseTrustedProxy();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+app.UseRateLimiter();
 app.MapOpenApi();
 app.MapAppointments();
 app.MapManagement(Secret("ApiKey"));
