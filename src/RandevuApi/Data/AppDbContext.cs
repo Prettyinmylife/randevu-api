@@ -60,4 +60,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             .ToListAsync(cancellation);
         return found.Count > 0;
     }
+
+    /// <summary>Reads an appointment and holds its row, so that it cannot be cancelled while it is being moved.</summary>
+    public Task<Appointment> LockAppointmentAsync(Guid id, CancellationToken cancellation) =>
+        Appointments.FromSql($"SELECT * FROM appointments WHERE id = {id} FOR UPDATE").SingleAsync(cancellation);
 }

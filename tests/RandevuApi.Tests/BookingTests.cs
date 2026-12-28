@@ -126,6 +126,66 @@ public class BookingTests(ApiFixture api)
         Assert.Equal(HttpStatusCode.Created, (await BookAsync(shop, "10:00")).StatusCode);
     }
 
+    [Fact]
+    public async Task Moving_frees_the_old_time_and_takes_the_new_one()
+    {
+        var shop = await api.OpenShopAsync();
+        var booked = await BookedAsync(shop, "10:00");
+
+        var response = await MoveAsync(booked, "11:00");
+        var moved = await response.Content.ReadFromJsonAsync<BookedAppointment>(Cancellation);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(booked with { StartsAt = At("11:00"), EndsAt = At("11:30") }, moved);
+        Assert.Equal(["09:00", "09:15", "09:30", "09:45", "10:00", "10:15", "10:30", "11:30"], await SlotsAsync(shop));
+        Assert.Equal(HttpStatusCode.OK, (await MoveAsync(booked, "11:00")).StatusCode);
+    }
+
+    [Fact]
+    public async Task An_appointment_can_move_onto_part_of_its_own_time()
+    {
+        var shop = await api.OpenShopAsync(minutes: 60);
+        var booked = await BookedAsync(shop, "10:00");
+        Assert.Equal(HttpStatusCode.OK, (await MoveAsync(booked, "10:15")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_refused_move_leaves_the_appointment_where_it_was()
+    {
+        var shop = await api.OpenShopAsync();
+        var booked = await BookedAsync(shop, "10:00");
+        await BookedAsync(shop, "11:00");
+
+        Assert.Equal(HttpStatusCode.Conflict, (await MoveAsync(booked, "10:45")).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await MoveAsync(booked, "13:00")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await MoveAsync(booked with { CancelToken = "yanlis" }, "09:00")).StatusCode);
+
+        Assert.Equal([At("10:00"), At("11:00")], (await AppointmentsAsync(shop)).Select(row => row.StartsAt));
+    }
+
+    [Fact]
+    public async Task A_cancelled_appointment_cannot_be_moved()
+    {
+        var booked = await BookedAsync(await api.OpenShopAsync(), "10:00");
+        Assert.Equal(HttpStatusCode.NoContent, await CancelAsync(booked.Id, booked.CancelToken));
+        Assert.Equal(HttpStatusCode.Conflict, (await MoveAsync(booked, "11:00")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Moves_and_bookings_racing_for_one_time_give_it_to_one()
+    {
+        var shop = await api.OpenShopAsync();
+        var waiting = new[] { await BookedAsync(shop, "09:00"), await BookedAsync(shop, "09:30"), await BookedAsync(shop, "10:00") };
+
+        var moves = waiting.Select(booked => MoveAsync(booked, "11:00"));
+        var bookings = Enumerable.Range(0, 20).Select(_ => BookAsync(shop, "11:00"));
+        var responses = await Task.WhenAll(moves.Concat(bookings));
+
+        Assert.Single(responses, r => r.IsSuccessStatusCode);
+        Assert.All(responses, r => Assert.True(r.IsSuccessStatusCode || r.StatusCode == HttpStatusCode.Conflict));
+        Assert.Single(await AppointmentsAsync(shop), row => row.StartsAt == At("11:00"));
+    }
+
     [Theory]
     [InlineData("A", "0555 000 00 00")]
     [InlineData("Deniz", "telefon")]
@@ -157,6 +217,23 @@ public class BookingTests(ApiFixture api)
         {
             request.Headers.Add("Idempotency-Key", key);
         }
+        return await api.Customer.SendAsync(request, Cancellation);
+    }
+
+    private async Task<BookedAppointment> BookedAsync((Guid Provider, Guid Service) shop, string time)
+    {
+        var response = await BookAsync(shop, time);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<BookedAppointment>(Cancellation))!;
+    }
+
+    private async Task<HttpResponseMessage> MoveAsync(BookedAppointment booked, string time)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, $"/appointments/{booked.Id}")
+        {
+            Content = JsonContent.Create(new { startsAt = At(time) }),
+        };
+        request.Headers.Add("X-Cancel-Token", booked.CancelToken);
         return await api.Customer.SendAsync(request, Cancellation);
     }
 

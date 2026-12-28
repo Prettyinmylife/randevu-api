@@ -40,6 +40,7 @@ Servis `http://localhost:8080` adresinde açılır, uçların listesi `/openapi/
 | --- | --- |
 | `GET /providers/{id}/slots?serviceId=…&date=2027-01-04` | o günün boş saatleri |
 | `POST /appointments` | randevu alır, iptal anahtarını döner |
+| `PUT /appointments/{id}` | `X-Cancel-Token` başlığıyla başka saate taşır |
 | `DELETE /appointments/{id}` | `X-Cancel-Token` başlığıyla iptal eder |
 | `POST /management/providers` | uzman ekler |
 | `POST /management/providers/{id}/services` | hizmet ve süresini ekler |
@@ -63,6 +64,7 @@ curl localhost:8080/appointments -H "Idempotency-Key: istek-0001" \
 
 - Yanıt gelmediği için tekrar gönderilen istek, aynı `Idempotency-Key` ile aynı randevuyu döner. Aynı anahtar
   başka bir randevu için kullanılırsa istek reddedilir.
+- Taşıma tek işlemdir: yeni saat doluysa ya da verilmiyorsa randevu eski saatinde kalır.
 - İptal anahtarı randevu numarasından HMAC ile üretilir, veritabanında tutulmaz.
 - Saatler UTC saklanır, çalışma saatleri ve yanıtlar Türkiye saatindedir.
 - Randevular 15 dakikada bir başlar ve en çok 90 gün sonrasına alınır.

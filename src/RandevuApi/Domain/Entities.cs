@@ -41,8 +41,8 @@ public class Appointment
     public Guid ProviderId { get; init; }
     public Guid ServiceId { get; init; }
     public Service? Service { get; init; }
-    public DateTimeOffset StartsAt { get; init; }
-    public DateTimeOffset EndsAt { get; init; }
+    public DateTimeOffset StartsAt { get; set; }
+    public DateTimeOffset EndsAt { get; set; }
     public required string CustomerName { get; init; }
     public required string CustomerPhone { get; init; }
     public AppointmentStatus Status { get; set; }
