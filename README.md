@@ -28,7 +28,7 @@ bekleyip PostgreSQL'in kilitlenme (deadlock) hatasına düştü; kilit bunun iç
 Docker gerekir.
 
 ```
-cp .env.example .env        # üç değeri doldur
+cp .env.example .env        # ilk üç değeri doldur
 docker compose up --build
 ```
 
@@ -68,8 +68,12 @@ curl localhost:8080/appointments -H "Idempotency-Key: istek-0001" \
 - İptal anahtarı randevu numarasından HMAC ile üretilir, veritabanında tutulmaz.
 - Saatler UTC saklanır, çalışma saatleri ve yanıtlar Türkiye saatindedir.
 - Randevular 15 dakikada bir başlar ve en çok 90 gün sonrasına alınır.
-- Servis tek işletme içindir. İstek sınırı (rate limit) ve SMS ile doğrulama yoktur; internete açılacaksa önüne
-  bunlar konmalı.
+- Bir adres dakikada en çok 60 okuma, 10 randevu alma/taşıma/iptal isteği gönderebilir; sonrası `429` ve
+  `Retry-After` döner. Sayılar `RateLimit__ReadsPerMinute` ve `RateLimit__WritesPerMinute` ile değişir.
+- Servis bir ters vekilin arkasındaysa `TRUSTED_PROXY` yazılmalı, yoksa bütün müşteriler tek adres sayılır.
+  `X-Forwarded-For` yalnız o adresten gelince dikkate alınır; herkesten kabul edilse sınır başlıkla aşılırdı.
+- Sınır bellekte tutulur, yani servisin her kopyası ayrı sayar.
+- Servis tek işletme içindir ve telefonu SMS ile doğrulamaz.
 
 ## Testler
 
