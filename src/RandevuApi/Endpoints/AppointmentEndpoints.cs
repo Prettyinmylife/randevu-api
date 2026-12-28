@@ -15,6 +15,8 @@ public record BookAppointment(
     [property: Required, StringLength(100, MinimumLength = 2)] string CustomerName,
     [property: Required, RegularExpression(@"^\+?[0-9 ]{10,16}$")] string CustomerPhone);
 
+public record MoveAppointment(DateTimeOffset StartsAt);
+
 public record BookedAppointment(Guid Id, DateTimeOffset StartsAt, DateTimeOffset EndsAt, string CancelToken);
 
 public record FreeSlots(DateOnly Date, IReadOnlyList<DateTimeOffset> Slots);
@@ -26,6 +28,7 @@ public static class AppointmentEndpoints
     {
         app.MapGet("/providers/{providerId:guid}/slots", GetSlots);
         app.MapPost("/appointments", Book);
+        app.MapPut("/appointments/{id:guid}", Move);
         app.MapDelete("/appointments/{id:guid}", Cancel);
     }
 
@@ -49,17 +52,40 @@ public static class AppointmentEndpoints
         var (outcome, appointment) = await booking.BookAsync(request, cancellation);
         return outcome switch
         {
-            BookingOutcome.Booked => TypedResults.Created($"/appointments/{appointment!.Id}", Describe(appointment)),
-            BookingOutcome.Repeated => TypedResults.Ok(Describe(appointment!)),
+            BookingOutcome.Booked => TypedResults.Created(
+                $"/appointments/{appointment!.Id}", Describe(appointment, tokens, clock)),
+            BookingOutcome.Repeated => TypedResults.Ok(Describe(appointment!, tokens, clock)),
             BookingOutcome.Taken => Problem(StatusCodes.Status409Conflict, "Bu saat dolu."),
             BookingOutcome.NotOffered => Problem(StatusCodes.Status422UnprocessableEntity, "Bu saatte randevu verilmiyor."),
             BookingOutcome.KeyReused => Problem(
                 StatusCodes.Status422UnprocessableEntity, "Bu Idempotency-Key başka bir randevu için kullanılmış."),
             _ => UnknownService(),
         };
+    }
 
-        BookedAppointment Describe(Appointment a) =>
-            new(a.Id, clock.ToLocal(a.StartsAt), clock.ToLocal(a.EndsAt), tokens.For(a.Id));
+    private static async Task<Results<Ok<BookedAppointment>, ProblemHttpResult>> Move(
+        Guid id,
+        MoveAppointment body,
+        [FromHeader(Name = "X-Cancel-Token")] string? token,
+        BookingService booking,
+        CancelTokens tokens,
+        LocalClock clock,
+        CancellationToken cancellation)
+    {
+        if (!tokens.Matches(id, token))
+        {
+            return UnknownAppointment();
+        }
+        var (outcome, appointment) = await booking.MoveAsync(id, body.StartsAt, cancellation);
+        return outcome switch
+        {
+            MoveOutcome.Moved => TypedResults.Ok(Describe(appointment!, tokens, clock)),
+            MoveOutcome.Cancelled => Problem(StatusCodes.Status409Conflict, "İptal edilmiş randevu taşınamaz."),
+            MoveOutcome.Started => Problem(StatusCodes.Status409Conflict, "Başlamış randevu taşınamaz."),
+            MoveOutcome.Taken => Problem(StatusCodes.Status409Conflict, "Bu saat dolu, randevun eski saatinde duruyor."),
+            MoveOutcome.NotOffered => Problem(StatusCodes.Status422UnprocessableEntity, "Bu saatte randevu verilmiyor."),
+            _ => UnknownAppointment(),
+        };
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> Cancel(
@@ -76,7 +102,7 @@ public static class AppointmentEndpoints
             : null;
         if (appointment is null)
         {
-            return Problem(StatusCodes.Status404NotFound, "Randevu bulunamadı.");
+            return UnknownAppointment();
         }
         if (appointment.Status == AppointmentStatus.Booked)
         {
@@ -89,6 +115,11 @@ public static class AppointmentEndpoints
         }
         return TypedResults.NoContent();
     }
+
+    private static BookedAppointment Describe(Appointment a, CancelTokens tokens, LocalClock clock) =>
+        new(a.Id, clock.ToLocal(a.StartsAt), clock.ToLocal(a.EndsAt), tokens.For(a.Id));
+
+    private static ProblemHttpResult UnknownAppointment() => Problem(StatusCodes.Status404NotFound, "Randevu bulunamadı.");
 
     private static ProblemHttpResult UnknownService() =>
         Problem(StatusCodes.Status404NotFound, "Bu uzmanın böyle bir hizmeti yok.");

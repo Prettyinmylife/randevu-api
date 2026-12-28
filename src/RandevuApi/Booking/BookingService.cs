@@ -23,7 +23,19 @@ public enum BookingOutcome
     Taken,
 }
 
+public enum MoveOutcome
+{
+    Moved,
+    UnknownAppointment,
+    Cancelled,
+    Started,
+    NotOffered,
+    Taken,
+}
+
 public record BookingResult(BookingOutcome Outcome, Appointment? Appointment = null);
+
+public record MoveResult(MoveOutcome Outcome, Appointment? Appointment = null);
 
 public class BookingService(AppDbContext db, LocalClock clock)
 {
@@ -43,7 +55,7 @@ public class BookingService(AppDbContext db, LocalClock clock)
             return [];
         }
         var openings = await OpeningsAsync(providerId, date, cancellation);
-        var busy = await BusyAsync(providerId, date, cancellation);
+        var busy = await BusyAsync(providerId, date, null, cancellation);
         return [.. SlotCalculator.FreeSlots(openings, busy, Duration(service), clock.Now)];
     }
 
@@ -75,16 +87,12 @@ public class BookingService(AppDbContext db, LocalClock clock)
             return new(BookingOutcome.UnknownService);
         }
 
-        var date = DateOnly.FromDateTime(clock.ToLocal(request.StartsAt).DateTime);
-        var openings = await OpeningsAsync(request.ProviderId, date, cancellation);
-        var offered = SlotCalculator.FreeSlots(openings, [], Duration(service), clock.Now);
-        if (!IsBookable(date) || !offered.Contains(request.StartsAt))
+        var period = new Period(request.StartsAt, request.StartsAt + Duration(service));
+        if (!await IsOfferedAsync(request.ProviderId, period, cancellation))
         {
             return new(BookingOutcome.NotOffered);
         }
-
-        var period = new Period(request.StartsAt, request.StartsAt + Duration(service));
-        if ((await BusyAsync(request.ProviderId, date, cancellation)).Any(period.Overlaps))
+        if (await IsTakenAsync(request.ProviderId, period, null, cancellation))
         {
             return new(BookingOutcome.Taken);
         }
@@ -101,18 +109,88 @@ public class BookingService(AppDbContext db, LocalClock clock)
             CreatedAt = clock.Now.ToUniversalTime(),
         };
         db.Appointments.Add(appointment);
+        if (!await SaveAsync(cancellation))
+        {
+            return new(BookingOutcome.Taken);
+        }
+        await transaction.CommitAsync(cancellation);
+        return new(BookingOutcome.Booked, appointment);
+    }
+
+    /// <summary>Moves an appointment in one step: when the new time cannot be had, the old one is still there.</summary>
+    public async Task<MoveResult> MoveAsync(Guid appointmentId, DateTimeOffset startsAt, CancellationToken cancellation)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellation);
+        var providerId = await db.Appointments
+            .Where(a => a.Id == appointmentId)
+            .Select(a => a.ProviderId)
+            .SingleOrDefaultAsync(cancellation);
+        if (!await db.LockProviderAsync(providerId, cancellation))
+        {
+            return new(MoveOutcome.UnknownAppointment);
+        }
+
+        var appointment = await db.LockAppointmentAsync(appointmentId, cancellation);
+        if (appointment.Status == AppointmentStatus.Cancelled)
+        {
+            return new(MoveOutcome.Cancelled);
+        }
+        if (appointment.StartsAt == startsAt)
+        {
+            return new(MoveOutcome.Moved, appointment); // the same request sent twice
+        }
+        if (appointment.StartsAt <= clock.Now)
+        {
+            return new(MoveOutcome.Started);
+        }
+
+        var period = new Period(startsAt, startsAt + (appointment.EndsAt - appointment.StartsAt));
+        if (!await IsOfferedAsync(providerId, period, cancellation))
+        {
+            return new(MoveOutcome.NotOffered);
+        }
+        if (await IsTakenAsync(providerId, period, appointmentId, cancellation))
+        {
+            return new(MoveOutcome.Taken);
+        }
+        appointment.StartsAt = period.Start.ToUniversalTime();
+        appointment.EndsAt = period.End.ToUniversalTime();
+        if (!await SaveAsync(cancellation))
+        {
+            return new(MoveOutcome.Taken);
+        }
+        await transaction.CommitAsync(cancellation);
+        return new(MoveOutcome.Moved, appointment);
+    }
+
+    /// <summary>
+    /// False when something wrote an overlapping appointment without taking the lock; the constraint still holds.
+    /// </summary>
+    private async Task<bool> SaveAsync(CancellationToken cancellation)
+    {
         try
         {
             await db.SaveChangesAsync(cancellation);
-            await transaction.CommitAsync(cancellation);
+            return true;
         }
         catch (DbUpdateException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.ExclusionViolation })
         {
-            // Something wrote to the table without taking the lock; the constraint still holds.
-            return new(BookingOutcome.Taken);
+            return false;
         }
-        return new(BookingOutcome.Booked, appointment);
     }
+
+    private async Task<bool> IsOfferedAsync(Guid providerId, Period period, CancellationToken cancellation)
+    {
+        var date = LocalDate(period.Start);
+        var openings = await OpeningsAsync(providerId, date, cancellation);
+        return IsBookable(date)
+            && SlotCalculator.FreeSlots(openings, [], period.End - period.Start, clock.Now).Contains(period.Start);
+    }
+
+    private async Task<bool> IsTakenAsync(Guid providerId, Period period, Guid? moving, CancellationToken cancellation) =>
+        (await BusyAsync(providerId, LocalDate(period.Start), moving, cancellation)).Any(period.Overlaps);
+
+    private DateOnly LocalDate(DateTimeOffset instant) => DateOnly.FromDateTime(clock.ToLocal(instant).DateTime);
 
     private bool IsBookable(DateOnly date)
     {
@@ -128,12 +206,13 @@ public class BookingService(AppDbContext db, LocalClock clock)
         return [.. hours.Select(h => new Period(clock.At(date, h.Start), clock.At(date, h.End)))];
     }
 
-    private async Task<List<Period>> BusyAsync(Guid providerId, DateOnly date, CancellationToken cancellation)
+    /// <summary>An appointment that is being moved does not stand in its own way.</summary>
+    private async Task<List<Period>> BusyAsync(Guid providerId, DateOnly date, Guid? moving, CancellationToken cancellation)
     {
         var from = clock.At(date, TimeOnly.MinValue).ToUniversalTime();
         var to = clock.At(date.AddDays(1), TimeOnly.MinValue).ToUniversalTime();
         var appointments = db.Appointments
-            .Where(a => a.ProviderId == providerId && a.Status == AppointmentStatus.Booked)
+            .Where(a => a.ProviderId == providerId && a.Status == AppointmentStatus.Booked && a.Id != moving)
             .Select(a => new { a.StartsAt, a.EndsAt });
         var timeOff = db.TimeOff
             .Where(t => t.ProviderId == providerId)
